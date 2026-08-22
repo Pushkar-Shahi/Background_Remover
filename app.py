@@ -1,14 +1,42 @@
-# ============================================================
-# ONNX RUNTIME / CUDA
-# ============================================================
+import os
+import uuid
+import time
+import shutil
+import subprocess
+from typing import List
 
+import cv2
+import numpy as np
 import onnxruntime as ort
 
-# Load CUDA/cuDNN DLLs before importing rembg
-ort.preload_dlls()
+# ============================================================
+# CUDA / ONNX
+# ============================================================
 
+try:
+    ort.preload_dlls()
+except Exception as e:
+    print("DLL preload warning:", e)
+
+providers = ort.get_available_providers()
+
+print("=" * 60)
 print("ONNX Runtime providers:")
-print(ort.get_available_providers())
+print(providers)
+print("=" * 60)
+
+if "CUDAExecutionProvider" in providers:
+    REMBG_PROVIDERS = [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+    ]
+    print("CUDA GPU acceleration: ENABLED")
+else:
+    REMBG_PROVIDERS = [
+        "CPUExecutionProvider"
+    ]
+    print("CUDA GPU acceleration: DISABLED")
+    print("Using CPU.")
 
 
 # ============================================================
@@ -29,20 +57,6 @@ from rembg import remove, new_session
 
 
 # ============================================================
-# OTHER IMPORTS
-# ============================================================
-
-from typing import List
-
-import os
-import uuid
-import time
-import cv2
-import subprocess
-import shutil
-
-
-# ============================================================
 # APP
 # ============================================================
 
@@ -50,21 +64,58 @@ app = FastAPI()
 
 
 # ============================================================
-# FOLDERS
+# DIRECTORIES
 # ============================================================
 
-os.makedirs("uploads", exist_ok=True)
-os.makedirs("outputs", exist_ok=True)
-os.makedirs("temp", exist_ok=True)
+BASE_DIR = os.path.dirname(
+    os.path.abspath(__file__)
+)
+
+UPLOAD_DIR = os.path.join(
+    BASE_DIR,
+    "uploads"
+)
+
+OUTPUT_DIR = os.path.join(
+    BASE_DIR,
+    "outputs"
+)
+
+TEMP_DIR = os.path.join(
+    BASE_DIR,
+    "temp"
+)
+
+TEMPLATES_DIR = os.path.join(
+    BASE_DIR,
+    "templates"
+)
+
+os.makedirs(
+    UPLOAD_DIR,
+    exist_ok=True
+)
+
+os.makedirs(
+    OUTPUT_DIR,
+    exist_ok=True
+)
+
+os.makedirs(
+    TEMP_DIR,
+    exist_ok=True
+)
 
 
 # ============================================================
-# STATIC OUTPUTS
+# STATIC FILES
 # ============================================================
 
 app.mount(
     "/outputs",
-    StaticFiles(directory="outputs"),
+    StaticFiles(
+        directory=OUTPUT_DIR
+    ),
     name="outputs"
 )
 
@@ -74,95 +125,21 @@ app.mount(
 # ============================================================
 
 templates = Jinja2Templates(
-    directory="templates"
+    directory=TEMPLATES_DIR
 )
-
-
-# ============================================================
-# GPU PROVIDERS
-# ============================================================
-
-providers = ort.get_available_providers()
-
-print("Available providers:", providers)
-
-
-if "CUDAExecutionProvider" in providers:
-
-    print("CUDA GPU acceleration: ENABLED")
-
-    REMBG_PROVIDERS = [
-        "CUDAExecutionProvider",
-        "CPUExecutionProvider"
-    ]
-
-else:
-
-    print(
-        "WARNING: CUDAExecutionProvider is NOT available."
-    )
-
-    print(
-        "Using CPU instead."
-    )
-
-    REMBG_PROVIDERS = [
-        "CPUExecutionProvider"
-    ]
-
-
-# ============================================================
-# REMBG TUNING
-#
-# This is what actually controls "cutting into the character":
-#
-# rembg's alpha matting builds a trimap by marking pixels above
-# alpha_matting_foreground_threshold as sure-foreground and pixels
-# below alpha_matting_background_threshold as sure-background, then
-# ERODES both of those regions with a square
-# alpha_matting_erode_size x alpha_matting_erode_size kernel. Only
-# what's left over becomes the "unknown" band that the matting
-# solver actually gets to refine.
-#
-# At the rembg default of erode_size=10, any foreground detail
-# narrower than ~10px - fingers, hair strands, thin straps - gets
-# wiped out of "sure foreground" completely and dumped into the
-# unknown band, where the solver is free to decide it's background
-# if there isn't strong colour contrast there. That's the usual
-# cause of a mask that eats into the subject, not a bug in the
-# code. Lowering erode_size, and being a little more generous with
-# foreground_threshold, keeps more of the character "confident"
-# before erosion ever runs.
-# ============================================================
-
-# Model. Swap this string to try a different one, no other code
-# changes needed:
-#
-#   "u2net"              - previous default, general purpose
-#   "isnet-general-use"  - sharper general-purpose upgrade over u2net (new default below)
-#   "u2net_human_seg"    - tuned specifically for people
-#   "isnet-anime"        - tuned specifically for anime / illustrated characters
-#   "birefnet-general"   - highest precision, noticeably slower/heavier
-#   "birefnet-portrait"  - highest precision, people specifically
-REMBG_MODEL = "isnet-general-use"
-
-ALPHA_MATTING_ERODE_SIZE = 5
-ALPHA_MATTING_FOREGROUND_THRESHOLD = 225
-ALPHA_MATTING_BACKGROUND_THRESHOLD = 10
-
-# Alpha matting's solve runs on CPU regardless of GPU availability,
-# so it's genuinely expensive per video frame - that's why it was
-# off for video. Flip this on and benchmark fps if video edges
-# still aren't precise enough after the tuning above.
-VIDEO_ALPHA_MATTING = False
 
 
 # ============================================================
 # REMBG MODEL
 # ============================================================
 
-print("Loading rembg model...")
-print(f"Model: {REMBG_MODEL}")
+REMBG_MODEL = "isnet-general-use"
+
+print("=" * 60)
+print("Loading rembg...")
+print("Model:", REMBG_MODEL)
+print("Providers:", REMBG_PROVIDERS)
+print("=" * 60)
 
 session = new_session(
     REMBG_MODEL,
@@ -170,14 +147,236 @@ session = new_session(
 )
 
 print("rembg model loaded.")
+print("=" * 60)
 
 
 # ============================================================
-# HOME PAGE
+# FOREGROUND SETTINGS
+# ============================================================
+
+# IMPORTANT:
+#
+# Alpha matting is OFF because it can cut into thin
+# foreground details.
+#
+IMAGE_ALPHA_MATTING = False
+VIDEO_ALPHA_MATTING = False
+
+# Keep rembg post-processing OFF.
+POST_PROCESS_MASK = False
+
+# Very small alpha expansion.
+#
+# 0 = no expansion
+# 1 = small expansion
+# 2 = stronger expansion
+#
+FOREGROUND_DILATION = 1
+
+# Only remove almost invisible pixels.
+ALPHA_CLEANUP_THRESHOLD = 1
+
+
+# ============================================================
+# RESULT -> RGBA
+# ============================================================
+
+def result_to_rgba(result):
+
+    if isinstance(
+        result,
+        np.ndarray
+    ):
+
+        rgba = result
+
+    elif isinstance(
+        result,
+        (bytes, bytearray)
+    ):
+
+        data = np.frombuffer(
+            result,
+            dtype=np.uint8
+        )
+
+        rgba = cv2.imdecode(
+            data,
+            cv2.IMREAD_UNCHANGED
+        )
+
+    else:
+
+        rgba = np.asarray(
+            result
+        )
+
+    if rgba is None:
+
+        raise RuntimeError(
+            "Could not decode rembg result."
+        )
+
+    rgba = np.asarray(
+        rgba
+    )
+
+    # Grayscale
+    if len(rgba.shape) == 2:
+
+        rgba = cv2.cvtColor(
+            rgba,
+            cv2.COLOR_GRAY2RGBA
+        )
+
+    # RGB
+    elif (
+        len(rgba.shape) == 3
+        and
+        rgba.shape[2] == 3
+    ):
+
+        rgba = cv2.cvtColor(
+            rgba,
+            cv2.COLOR_RGB2RGBA
+        )
+
+    # Must be RGBA
+    if (
+        len(rgba.shape) != 3
+        or
+        rgba.shape[2] != 4
+    ):
+
+        raise RuntimeError(
+            "rembg did not return RGBA."
+        )
+
+    if rgba.dtype != np.uint8:
+
+        rgba = np.clip(
+            rgba,
+            0,
+            255
+        ).astype(
+            np.uint8
+        )
+
+    return rgba
+
+
+# ============================================================
+# PROTECT FOREGROUND
+# ============================================================
+
+def protect_foreground(
+    rgba,
+    dilation=FOREGROUND_DILATION
+):
+
+    if rgba is None:
+
+        raise RuntimeError(
+            "Invalid RGBA image."
+        )
+
+    if (
+        len(rgba.shape) != 3
+        or
+        rgba.shape[2] != 4
+    ):
+
+        raise RuntimeError(
+            "Expected RGBA image."
+        )
+
+    result = rgba.copy()
+
+    alpha = result[:, :, 3].copy()
+
+    # Do NOT aggressively threshold alpha.
+    #
+    # This preserves soft edges, hair, fingers,
+    # clothing edges, etc.
+
+    alpha[
+        alpha < ALPHA_CLEANUP_THRESHOLD
+    ] = 0
+
+    # Slightly expand the foreground.
+    if dilation > 0:
+
+        kernel_size = (
+            dilation * 2
+        ) + 1
+
+        kernel = cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE,
+            (
+                kernel_size,
+                kernel_size
+            )
+        )
+
+        alpha = cv2.dilate(
+            alpha,
+            kernel,
+            iterations=1
+        )
+
+    result[:, :, 3] = alpha
+
+    return result
+
+
+# ============================================================
+# IMAGE BACKGROUND REMOVAL
+# ============================================================
+
+def remove_background_image(
+    image_bytes
+):
+
+    result = remove(
+        image_bytes,
+
+        session=session,
+
+        alpha_matting=IMAGE_ALPHA_MATTING,
+
+        post_process_mask=POST_PROCESS_MASK
+    )
+
+    rgba = result_to_rgba(
+        result
+    )
+
+    rgba = protect_foreground(
+        rgba
+    )
+
+    success, encoded = cv2.imencode(
+        ".png",
+        rgba
+    )
+
+    if not success:
+
+        raise RuntimeError(
+            "Could not encode PNG."
+        )
+
+    return encoded.tobytes()
+
+
+# ============================================================
+# HOME
 # ============================================================
 
 @app.get("/")
-async def home(request: Request):
+async def home(
+    request: Request
+):
 
     return templates.TemplateResponse(
         request=request,
@@ -187,16 +386,17 @@ async def home(request: Request):
 
 
 # ============================================================
-# IMAGE PROCESSING
+# PROCESS IMAGE
 # ============================================================
 
 def process_image(
-    input_path: str,
-    output_path: str
+    input_path,
+    output_path
 ):
 
     print(
-        f"Processing image: {input_path}"
+        "Processing image:",
+        input_path
     )
 
     with open(
@@ -204,38 +404,11 @@ def process_image(
         "rb"
     ) as f:
 
-        image = f.read()
+        image_bytes = f.read()
 
-
-    # --------------------------------------------------------
-    # Remove background
-    #
-    # Alpha matting improves fine edges such as:
-    # - hair
-    # - clothes
-    # - fingers
-    # --------------------------------------------------------
-
-    result = remove(
-        image,
-        session=session,
-
-        alpha_matting=True,
-
-        alpha_matting_foreground_threshold=ALPHA_MATTING_FOREGROUND_THRESHOLD,
-
-        alpha_matting_background_threshold=ALPHA_MATTING_BACKGROUND_THRESHOLD,
-
-        alpha_matting_erode_size=ALPHA_MATTING_ERODE_SIZE
+    result = remove_background_image(
+        image_bytes
     )
-
-
-    # --------------------------------------------------------
-    # Save RGBA PNG
-    #
-    # DO NOT convert to RGB/BGR.
-    # The alpha channel contains transparency.
-    # --------------------------------------------------------
 
     with open(
         output_path,
@@ -244,19 +417,19 @@ def process_image(
 
         f.write(result)
 
-
     print(
-        f"Image saved: {output_path}"
+        "Image saved:",
+        output_path
     )
 
 
 # ============================================================
-# VIDEO PROCESSING
+# PROCESS VIDEO
 # ============================================================
 
 def process_video_frames(
-    input_path: str,
-    frames_dir: str
+    input_path,
+    frames_dir
 ):
 
     os.makedirs(
@@ -264,11 +437,9 @@ def process_video_frames(
         exist_ok=True
     )
 
-
     cap = cv2.VideoCapture(
         input_path
     )
-
 
     if not cap.isOpened():
 
@@ -276,16 +447,13 @@ def process_video_frames(
             "Could not open video."
         )
 
-
     fps = cap.get(
         cv2.CAP_PROP_FPS
     )
 
-
     if not fps or fps <= 0:
 
         fps = 30.0
-
 
     width = int(
         cap.get(
@@ -293,103 +461,76 @@ def process_video_frames(
         )
     )
 
-
     height = int(
         cap.get(
             cv2.CAP_PROP_FRAME_HEIGHT
         )
     )
 
+    print(
+        f"Video: {width}x{height} @ {fps} FPS"
+    )
 
     frame_count = 0
-
-
-    print(
-        f"Video size: {width}x{height}"
-    )
-
-    print(
-        f"Video FPS: {fps}"
-    )
-
 
     while True:
 
         success, frame = cap.read()
 
-
         if not success:
 
             break
 
-
-        # ----------------------------------------------------
-        # rembg (and the model underneath it) expect RGB, but
-        # OpenCV decodes frames as BGR. Handing it BGR directly
-        # means the model does inference with red and blue
-        # swapped, which quietly costs some precision on
-        # colour-dependent edges (skin against a warm-toned
-        # background, for example). Convert here, then convert
-        # the result back to BGRA below for cv2.imwrite.
-        # ----------------------------------------------------
-
-        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-
-        result_rgba = remove(
-            frame_rgb,
-            session=session,
-
-            # Gated behind VIDEO_ALPHA_MATTING (see the tuning
-            # section near the top of this file). Full alpha
-            # matting is the more precise option, but its solve
-            # runs on CPU per frame - benchmark fps before
-            # relying on it for long videos.
-            alpha_matting=VIDEO_ALPHA_MATTING,
-
-            alpha_matting_foreground_threshold=ALPHA_MATTING_FOREGROUND_THRESHOLD,
-
-            alpha_matting_background_threshold=ALPHA_MATTING_BACKGROUND_THRESHOLD,
-
-            alpha_matting_erode_size=ALPHA_MATTING_ERODE_SIZE,
-
-            # Cheap even with alpha matting off: a small
-            # morphological opening + gaussian smoothing pass
-            # that cleans up single-pixel noise and softens
-            # jagged mask edges.
-            post_process_mask=True
+        # BGR -> RGB
+        frame_rgb = cv2.cvtColor(
+            frame,
+            cv2.COLOR_BGR2RGB
         )
 
-        result = cv2.cvtColor(result_rgba, cv2.COLOR_RGBA2BGRA)
+        # Remove background
+        result = remove(
+            frame_rgb,
 
+            session=session,
 
-        output_path = os.path.join(
+            alpha_matting=VIDEO_ALPHA_MATTING,
+
+            post_process_mask=POST_PROCESS_MASK
+        )
+
+        # Convert to RGBA
+        rgba = result_to_rgba(
+            result
+        )
+
+        # Protect foreground
+        rgba = protect_foreground(
+            rgba
+        )
+
+        # RGBA -> BGRA
+        bgra = cv2.cvtColor(
+            rgba,
+            cv2.COLOR_RGBA2BGRA
+        )
+
+        output_frame = os.path.join(
             frames_dir,
             f"{frame_count:08d}.png"
         )
 
-
-        # ----------------------------------------------------
-        # Save RGBA PNG.
-        #
-        # PNG preserves transparency.
-        # ----------------------------------------------------
-
         success_write = cv2.imwrite(
-            output_path,
-            result
+            output_frame,
+            bgra
         )
-
 
         if not success_write:
 
             raise RuntimeError(
-                f"Could not write frame "
-                f"{frame_count}"
+                f"Could not write frame {frame_count}"
             )
 
-
         frame_count += 1
-
 
         if frame_count % 30 == 0:
 
@@ -397,14 +538,12 @@ def process_video_frames(
                 f"Processed {frame_count} frames"
             )
 
-
     cap.release()
 
-
     print(
-        f"Total frames processed: {frame_count}"
+        "Total frames:",
+        frame_count
     )
-
 
     return {
         "fps": fps,
@@ -415,36 +554,31 @@ def process_video_frames(
 
 
 # ============================================================
-# PNG FRAMES -> TRANSPARENT WEBM
+# ENCODE TRANSPARENT WEBM
 # ============================================================
 
 def encode_transparent_webm(
-    frames_dir: str,
-    output_path: str,
-    fps: float
+    frames_dir,
+    output_path,
+    fps
 ):
 
     ffmpeg = shutil.which(
         "ffmpeg"
     )
 
-
     if ffmpeg is None:
 
         raise RuntimeError(
-            "FFmpeg is not installed "
-            "or not available in PATH."
+            "FFmpeg is not installed or not in PATH."
         )
-
 
     input_pattern = os.path.join(
         frames_dir,
         "%08d.png"
     )
 
-
     command = [
-
         ffmpeg,
 
         "-y",
@@ -455,15 +589,12 @@ def encode_transparent_webm(
         "-i",
         input_pattern,
 
-        # VP9 supports alpha
         "-c:v",
         "libvpx-vp9",
 
-        # Preserve transparency
         "-pix_fmt",
         "yuva420p",
 
-        # Quality
         "-crf",
         "18",
 
@@ -473,22 +604,16 @@ def encode_transparent_webm(
         output_path
     ]
 
-
     print(
         "Encoding transparent WebM..."
     )
 
-
     result = subprocess.run(
         command,
-
         stdout=subprocess.PIPE,
-
         stderr=subprocess.PIPE,
-
         text=True
     )
-
 
     if result.returncode != 0:
 
@@ -497,18 +622,17 @@ def encode_transparent_webm(
         )
 
         raise RuntimeError(
-            "FFmpeg failed to encode "
-            "transparent WebM."
+            "FFmpeg encoding failed."
         )
 
-
     print(
-        f"WebM saved: {output_path}"
+        "WebM saved:",
+        output_path
     )
 
 
 # ============================================================
-# UPLOAD + PROCESS
+# PROCESS API
 # ============================================================
 
 @app.post("/process")
@@ -519,22 +643,16 @@ async def process(
     if len(media) > 10:
 
         return JSONResponse(
-            {
+            content={
                 "error":
                 "Maximum 10 files allowed"
             },
             status_code=400
         )
 
-
     start = time.time()
 
     results = []
-
-
-    # ========================================================
-    # PROCESS EACH FILE
-    # ========================================================
 
     for file in media:
 
@@ -542,38 +660,43 @@ async def process(
             uuid.uuid4()
         )
 
-
         filename = (
             file.filename
-            or "file"
+            or
+            "file"
         )
 
-
-        ext = os.path.splitext(
+        extension = os.path.splitext(
             filename
         )[1].lower()
 
-
-        input_path = (
-            f"uploads/"
-            f"{file_id}"
-            f"{ext}"
+        input_path = os.path.join(
+            UPLOAD_DIR,
+            file_id + extension
         )
 
+        try:
 
-        # ----------------------------------------------------
-        # Save uploaded file
-        # ----------------------------------------------------
+            content = await file.read()
 
-        content = await file.read()
+            with open(
+                input_path,
+                "wb"
+            ) as f:
 
+                f.write(content)
 
-        with open(
-            input_path,
-            "wb"
-        ) as f:
+        except Exception as e:
 
-            f.write(content)
+            results.append(
+                {
+                    "type": "error",
+                    "filename": filename,
+                    "error": str(e)
+                }
+            )
+
+            continue
 
 
         # ====================================================
@@ -588,11 +711,10 @@ async def process(
             )
         ):
 
-            output_path = (
-                f"outputs/"
-                f"{file_id}.png"
+            output_path = os.path.join(
+                OUTPUT_DIR,
+                file_id + ".png"
             )
-
 
             try:
 
@@ -601,17 +723,15 @@ async def process(
                     output_path
                 )
 
-
                 results.append(
                     {
                         "type": "image",
-
                         "url":
-                        f"/outputs/"
-                        f"{file_id}.png"
+                        "/outputs/"
+                        + file_id
+                        + ".png"
                     }
                 )
-
 
             except Exception as e:
 
@@ -620,13 +740,10 @@ async def process(
                     repr(e)
                 )
 
-
                 results.append(
                     {
                         "type": "image",
-
-                        "error":
-                        str(e)
+                        "error": str(e)
                     }
                 )
 
@@ -643,41 +760,27 @@ async def process(
             )
         ):
 
-            frames_dir = (
-                f"temp/"
-                f"{file_id}"
+            frames_dir = os.path.join(
+                TEMP_DIR,
+                file_id
             )
 
-
-            output_path = (
-                f"outputs/"
-                f"{file_id}.webm"
+            output_path = os.path.join(
+                OUTPUT_DIR,
+                file_id + ".webm"
             )
-
 
             try:
 
                 print(
-                    f"Processing video: "
-                    f"{filename}"
+                    "Processing video:",
+                    filename
                 )
 
-
-                # ------------------------------------------------
-                # Video -> transparent PNG frames
-                # ------------------------------------------------
-
-                video_info = (
-                    process_video_frames(
-                        input_path,
-                        frames_dir
-                    )
+                video_info = process_video_frames(
+                    input_path,
+                    frames_dir
                 )
-
-
-                # ------------------------------------------------
-                # Transparent PNG frames -> WebM
-                # ------------------------------------------------
 
                 encode_transparent_webm(
                     frames_dir,
@@ -685,23 +788,19 @@ async def process(
                     video_info["fps"]
                 )
 
-
                 results.append(
                     {
                         "type": "video",
-
                         "url":
-                        f"/outputs/"
-                        f"{file_id}.webm",
-
+                        "/outputs/"
+                        + file_id
+                        + ".webm",
                         "fps":
                         video_info["fps"],
-
                         "frames":
                         video_info["frames"]
                     }
                 )
-
 
             except Exception as e:
 
@@ -710,22 +809,14 @@ async def process(
                     repr(e)
                 )
 
-
                 results.append(
                     {
                         "type": "video",
-
-                        "error":
-                        str(e)
+                        "error": str(e)
                     }
                 )
 
-
             finally:
-
-                # ------------------------------------------------
-                # Delete temporary PNG frames
-                # ------------------------------------------------
 
                 if os.path.exists(
                     frames_dir
@@ -745,27 +836,65 @@ async def process(
 
             results.append(
                 {
+                    "type": "error",
+                    "filename": filename,
                     "error":
-                    f"{filename} "
-                    f"not supported"
+                    "Unsupported file type"
                 }
             )
 
 
+        # ====================================================
+        # DELETE UPLOAD
+        # ====================================================
+
+        try:
+
+            if os.path.exists(
+                input_path
+            ):
+
+                os.remove(
+                    input_path
+                )
+
+        except Exception as e:
+
+            print(
+                "Upload cleanup error:",
+                repr(e)
+            )
+
+
     # ========================================================
-    # TOTAL TIME
+    # RESPONSE
     # ========================================================
 
-    total_time = (
+    elapsed = (
         time.time() - start
     )
 
-
     return JSONResponse(
-        {
+        content={
             "files": results,
-
             "time":
-            f"{total_time:.2f} seconds"
+            f"{elapsed:.2f} seconds"
         }
     )
+
+
+# ============================================================
+# HEALTH CHECK
+# ============================================================
+
+@app.get("/health")
+async def health():
+
+    return {
+        "status": "ok",
+        "model": REMBG_MODEL,
+        "providers": providers,
+        "cuda":
+        "CUDAExecutionProvider"
+        in providers
+    }
