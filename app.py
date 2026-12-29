@@ -1,4 +1,5 @@
 import os
+import asyncio
 import uuid
 import time
 import shutil
@@ -47,6 +48,7 @@ from fastapi import FastAPI, UploadFile, File, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
 
 
 # ============================================================
@@ -61,6 +63,7 @@ from rembg import remove, new_session
 # ============================================================
 
 app = FastAPI()
+inference_lock = asyncio.Lock()
 
 
 # ============================================================
@@ -718,10 +721,8 @@ async def process(
 
             try:
 
-                process_image(
-                    input_path,
-                    output_path
-                )
+                async with inference_lock:
+                    await run_in_threadpool(process_image, input_path, output_path)
 
                 results.append(
                     {
@@ -777,16 +778,9 @@ async def process(
                     filename
                 )
 
-                video_info = process_video_frames(
-                    input_path,
-                    frames_dir
-                )
-
-                encode_transparent_webm(
-                    frames_dir,
-                    output_path,
-                    video_info["fps"]
-                )
+                async with inference_lock:
+                    video_info = await run_in_threadpool(process_video_frames, input_path, frames_dir)
+                    await run_in_threadpool(encode_transparent_webm, frames_dir, output_path, video_info["fps"])
 
                 results.append(
                     {
