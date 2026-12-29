@@ -13,7 +13,7 @@ A high-performance web application and REST API for removing backgrounds from bo
   - Fine edge protection for complex structures like hair, thin objects, and fabrics.
   - Configurable foreground morphological dilation to eliminate harsh edge clipping.
   - Mild alpha thresholding (`ALPHA_CLEANUP_THRESHOLD = 1`) to preserve soft transitions.
-- 📦 **Batch Processing**: Upload and process up to 10 files simultaneously.
+- 📦 **Batch Processing**: Accept up to 10 files per request and process them sequentially.
 - 💻 **Modern Web Interface**:
   - Interactive upload box with multi-file drag-and-drop / selector support.
   - Dynamic transparency checkerboard preview for both images and video playback.
@@ -64,7 +64,7 @@ Background-Remover/
 
 ## 📋 Prerequisites
 
-1. **Python 3.10+** installed on your system.
+1. **Python 3.12+** installed on your system.
 2. **FFmpeg** installed and accessible in your system `PATH` (required for video background removal & WebM encoding).
    - **Windows (Chocolatey)**: `choco install ffmpeg`
    - **Windows (Scoop)**: `scoop install ffmpeg`
@@ -79,8 +79,8 @@ Background-Remover/
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/Pushkar-Shahi/Background---Remover.git
-cd Background---Remover
+git clone https://github.com/Pushkar-Shahi/Background_Remover.git
+cd Background_Remover
 ```
 
 ### 2. Create and Activate a Virtual Environment
@@ -106,6 +106,7 @@ pip install -r requirements.txt
 > **Note on GPU Acceleration:**
 > If you want GPU acceleration with NVIDIA CUDA, ensure you have `onnxruntime-gpu` installed matching your CUDA version:
 > ```bash
+> pip uninstall -y onnxruntime
 > pip install onnxruntime-gpu
 > ```
 
@@ -185,7 +186,7 @@ curl -X POST "http://127.0.0.1:8000/process" \
 
 ## ⚙️ Configuration & Fine-Tuning
 
-Key parameters can be adjusted directly in [app.py](file:///c:/Users/PC/Desktop/PROJECT/Background%20Remover/app.py):
+Key parameters can be adjusted directly in [app.py](app.py):
 
 | Setting | Default | Description |
 |---|---|---|
@@ -208,6 +209,13 @@ Key parameters can be adjusted directly in [app.py](file:///c:/Users/PC/Desktop/
 - **Frontend**: HTML5, Vanilla JavaScript, CSS3 with Checkerboard transparency preview
 
 ---
+
+## Operational limitations
+
+- Model weights may be downloaded on first startup. CPU and CUDA support depend on the installed runtime and drivers; no latency or throughput benchmark is claimed.
+- Inference is offloaded from the async event loop and serialized per server process to limit model contention. This is still a local prototype, not a production job queue.
+- Outputs are retained locally until removed; do not expose the service publicly without authentication, request-size controls and output retention policies.
+- Generated uploads, outputs and temporary frames are ignored by Git. Existing historical commits are not rewritten.
 
 ## 📄 License
 
